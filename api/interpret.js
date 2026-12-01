@@ -48,9 +48,16 @@ Không trích hoặc sao chép sách hướng dẫn có bản quyền. Dữ li�
  const visionInstruction=images.length?'AI VISION: Hình ảnh được đính kèm theo thứ tự và tên lá trong dữ liệu. Hãy quan sát những chi tiết THỰC SỰ nhìn thấy (màu sắc, nhân vật, cử chỉ, vật thể, không gian, ánh sáng) và liên kết có chọn lọc với câu hỏi trọng tâm, nhãn vị trí, bối cảnh. Không bịa biểu tượng không có trong tranh; nếu ảnh không rõ hãy nói giới hạn. Không để mỹ thuật lấn át câu trả lời trọng tâm.':'Không có ảnh được gửi: chỉ diễn giải từ tên lá, vị trí và bối cảnh; không khẳng định đã xem tranh.';
  const visionContent=[{type:'input_text',text:JSON.stringify({style,topic,question,context,cards,cardKnowledge:selectCardKnowledge(cards)})}];
  for(const image of images){const c=cards.find(c=>c.index===image.index);visionContent.push({type:'input_text',text:`Hình minh họa lá ${c.name}, vị trí ${c.position}, chiều ${c.orientation}:`},{type:'input_image',image_url:image.dataUrl,detail:'low'});}
+ const stream = req.headers.get('accept')?.includes('text/event-stream') ?? false;
  const signal = AbortSignal.timeout(110_000);
  try{
- const upstream=await fetch('https://api.openai.com/v1/responses',{method:'POST',headers:{'Authorization':`Bearer ${process.env.OPENAI_API_KEY}`,'Content-Type':'application/json'},signal,body:JSON.stringify({model:process.env.OPENAI_MODEL||'gpt-4.1-mini',instructions:instructions+'\n'+visionInstruction,input:[{role:'user',content:visionContent}],max_output_tokens:5200,store:false})});
+ const upstream=await fetch('https://api.openai.com/v1/responses',{method:'POST',headers:{'Authorization':`Bearer ${process.env.OPENAI_API_KEY}`,'Content-Type':'application/json'},signal,body:JSON.stringify({model:process.env.OPENAI_MODEL||'gpt-4.1-mini',instructions:instructions+'\n'+visionInstruction,input:[{role:'user',content:visionContent}],max_output_tokens:5200,store:false,stream})});
+ if (stream && upstream.ok && upstream.body && upstream.headers.get('content-type')?.includes('text/event-stream')) {
+  return new Response(upstream.body, {headers:{
+   'Content-Type':'text/event-stream; charset=utf-8',
+   'Cache-Control':'no-store, no-transform',
+  }});
+ }
  const result = await upstream.json().catch(error => {
   if (upstream.ok || signal.aborted) throw error;
   return {};
