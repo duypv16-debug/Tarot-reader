@@ -183,6 +183,7 @@ $('interpret').addEventListener('click',async()=>{
  const password=$('accessPassword').value;
  if(!password){$('interpretHint').textContent='Vui lòng nhập mật khẩu AI.';return}
  $('interpretHint').style.color='';const btn=$('interpret');btn.disabled=true;btn.textContent='Đang phân tích trải bài…';invalidateInterpret();
+ $('interpretHint').textContent='Đang chờ OpenAI diễn giải. Trải bài nhiều lá có thể mất gần 2 phút.';
  try{
   const cards=drawn.map((d,i)=>({index:d.card.index,position:labels[i],name:d.card.en,vietnameseName:d.card.vi,orientation:d.reversed?'reversed':'upright',suit:d.card.suit===undefined?'Major Arcana':suits[d.card.suit].en}));
   const images=await visionPayload(drawn);
@@ -192,7 +193,7 @@ $('interpret').addEventListener('click',async()=>{
   for(const section of data.interpretation.split(/\n\s*\n/)){if(!section.trim())continue;const lines=section.trim().split('\n');if(lines.length===1&&/^#{1,3} /.test(lines[0]))paper.append(safeNode('h4',lines[0].replace(/^#+\s*/,'')));else paper.append(safeNode('p',section.replace(/^#{1,3} /gm,'').trim()))}
   paper.append(safeNode('p','Tarot là công cụ suy ngẫm biểu tượng, không xác minh suy nghĩ của người khác hay dự đoán chắc chắn tương lai.','note'));
   latestInterpretation=data.interpretation;followupHistory=[];$('followupPanel').hidden=false;$('followupCard').hidden=true;$('followupAnswer').hidden=true;paper.hidden=false;$('copyInterpret').disabled=false;$('printInterpret').disabled=false;$('interpretHint').textContent='✓ OpenAI API — Đã tạo diễn giải AI (không phải JavaScript offline).';paper.scrollIntoView({behavior:'smooth'});
- }catch(e){$('interpretHint').textContent='LỖI OPENAI API — '+e.message+' (Không chuyển sang JavaScript offline.)';$('interpretHint').style.color='#b42318';console.error('[Art of Life Tarot] AI Interpret failed:',e)}finally{btn.disabled=false;btn.textContent=isOffline()?'✦ Diễn giải miễn phí (JavaScript)':'✦ AI Interpret trải bài'}
+ }catch(e){$('interpretHint').textContent=e.message;$('interpretHint').style.color='#f4ada7';console.error('[Art of Life Tarot] AI Interpret failed:',e)}finally{btn.disabled=false;btn.textContent=isOffline()?'✦ Diễn giải miễn phí (JavaScript)':'✦ AI Interpret trải bài'}
 });
 
 // v5.2: a separate clarifying card, without modifying the original spread.

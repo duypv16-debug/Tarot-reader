@@ -48,13 +48,34 @@ Không trích hoặc sao chép sách hướng dẫn có bản quyền. Dữ li�
  const visionInstruction=images.length?'AI VISION: Hình ảnh được đính kèm theo thứ tự và tên lá trong dữ liệu. Hãy quan sát những chi tiết THỰC SỰ nhìn thấy (màu sắc, nhân vật, cử chỉ, vật thể, không gian, ánh sáng) và liên kết có chọn lọc với câu hỏi trọng tâm, nhãn vị trí, bối cảnh. Không bịa biểu tượng không có trong tranh; nếu ảnh không rõ hãy nói giới hạn. Không để mỹ thuật lấn át câu trả lời trọng tâm.':'Không có ảnh được gửi: chỉ diễn giải từ tên lá, vị trí và bối cảnh; không khẳng định đã xem tranh.';
  const visionContent=[{type:'input_text',text:JSON.stringify({style,topic,question,context,cards,cardKnowledge:selectCardKnowledge(cards)})}];
  for(const image of images){const c=cards.find(c=>c.index===image.index);visionContent.push({type:'input_text',text:`Hình minh họa lá ${c.name}, vị trí ${c.position}, chiều ${c.orientation}:`},{type:'input_image',image_url:image.dataUrl,detail:'low'});}
- const controller=new AbortController();const timeout=setTimeout(()=>controller.abort(),50000);
+ const signal = AbortSignal.timeout(110_000);
  try{
- const upstream=await fetch('https://api.openai.com/v1/responses',{method:'POST',headers:{'Authorization':`Bearer ${process.env.OPENAI_API_KEY}`,'Content-Type':'application/json'},signal:controller.signal,body:JSON.stringify({model:process.env.OPENAI_MODEL||'gpt-4.1-mini',instructions:instructions+'\n'+visionInstruction,input:[{role:'user',content:visionContent}],max_output_tokens:5200,store:false})});
- const result=await upstream.json();if(!upstream.ok){return json({error:upstream.status===429?'Đã chạm giới hạn API. Thử lại sau.':'OpenAI API không xử lý được yêu cầu. Kiểm tra key, billing hoặc model.'},502)}
+ const upstream=await fetch('https://api.openai.com/v1/responses',{method:'POST',headers:{'Authorization':`Bearer ${process.env.OPENAI_API_KEY}`,'Content-Type':'application/json'},signal,body:JSON.stringify({model:process.env.OPENAI_MODEL||'gpt-4.1-mini',instructions:instructions+'\n'+visionInstruction,input:[{role:'user',content:visionContent}],max_output_tokens:5200,store:false})});
+ const result = await upstream.json().catch(error => {
+  if (upstream.ok || signal.aborted) throw error;
+  return {};
+ });
+ if (!upstream.ok) {
+  const { code, type } = result?.error || {};
+  if (
+   ['credit_balance_exhausted', 'billing_hard_limit_reached', 'insufficient_quota'].includes(code)
+   || type === 'insufficient_quota'
+  ) {
+   return json({error:'OpenAI báo API key đã chạm giới hạn tín dụng hoặc chi tiêu. Kiểm tra Billing của tổ chức dùng key này.'},429);
+  }
+  if (upstream.status === 429) {
+   return json({error:'OpenAI đang giới hạn tần suất gọi API. Hãy đợi một lúc rồi thử lại.'},429);
+  }
+  return json({error:'OpenAI trả lỗi HTTP '+upstream.status+'.'},502);
+ }
  const interpretation=(result.output||[]).flatMap(x=>x.content||[]).filter(x=>x.type==='output_text').map(x=>x.text).join('\n').trim();
  if(!interpretation)return json({error:'AI không trả về nội dung. Hãy thử lại.'},502);
  return json({interpretation});
- }catch(e){return json({error:e.name==='AbortError'?'AI phản hồi quá lâu. Hãy thử lại.':'Không kết nối được OpenAI API.'},502)}finally{clearTimeout(timeout)}
+ } catch {
+  if (signal.aborted) {
+   return json({error:'OpenAI chưa trả lời sau 110 giây. Hãy thử lại với trải bài hiện tại.'},504);
+  }
+  return json({error:'Không nhận được phản hồi hợp lệ từ OpenAI.'},502);
+ }
 }
 export function GET(){return json({error:'Chỉ hỗ trợ POST.'},405)}
