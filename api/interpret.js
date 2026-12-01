@@ -1,5 +1,6 @@
 import { selectCardKnowledge, KNOWLEDGE_GUIDE } from './card-knowledge.js';
 import { timingSafeEqual } from 'node:crypto';
+const OPENAI_TIMEOUT_SECONDS = 120;
 const json=(data,status=200)=>new Response(JSON.stringify(data),{status,headers:{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store'}});
 function secureEqual(a,b){const x=Buffer.from(a||''),y=Buffer.from(b||'');return x.length===y.length&&timingSafeEqual(x,y)}
 export async function POST(req){
@@ -49,7 +50,7 @@ Không trích hoặc sao chép sách hướng dẫn có bản quyền. Dữ li�
  const visionContent=[{type:'input_text',text:JSON.stringify({style,topic,question,context,cards,cardKnowledge:selectCardKnowledge(cards)})}];
  for(const image of images){const c=cards.find(c=>c.index===image.index);visionContent.push({type:'input_text',text:`Hình minh họa lá ${c.name}, vị trí ${c.position}, chiều ${c.orientation}:`},{type:'input_image',image_url:image.dataUrl,detail:'low'});}
  const stream = req.headers.get('accept')?.includes('text/event-stream') ?? false;
- const signal = AbortSignal.timeout(110_000);
+ const signal = AbortSignal.timeout(OPENAI_TIMEOUT_SECONDS * 1000);
  try{
  const upstream=await fetch('https://api.openai.com/v1/responses',{method:'POST',headers:{'Authorization':`Bearer ${process.env.OPENAI_API_KEY}`,'Content-Type':'application/json'},signal,body:JSON.stringify({model:process.env.OPENAI_MODEL||'gpt-4.1-mini',instructions:instructions+'\n'+visionInstruction,input:[{role:'user',content:visionContent}],max_output_tokens:5200,store:false,stream})});
  if (stream && upstream.ok && upstream.body && upstream.headers.get('content-type')?.includes('text/event-stream')) {
@@ -80,7 +81,7 @@ Không trích hoặc sao chép sách hướng dẫn có bản quyền. Dữ li�
  return json({interpretation});
  } catch {
   if (signal.aborted) {
-   return json({error:'OpenAI chưa trả lời sau 110 giây. Hãy thử lại với trải bài hiện tại.'},504);
+   return json({error:`OpenAI chưa trả lời sau ${OPENAI_TIMEOUT_SECONDS} giây.`},504);
   }
   return json({error:'Không nhận được phản hồi hợp lệ từ OpenAI.'},502);
  }
