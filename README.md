@@ -1,4 +1,4 @@
-# Art of Life Tarot 5.0
+# Art of Life Tarot
 
 Ứng dụng Tarot 78 lá, giao diện HTML/CSS/JS và backend Vercel Function gọi OpenAI Responses API.
 
@@ -7,14 +7,14 @@ Chọn **Destiny (13 lá)** trong mục **Kiểu trải bài** để dùng bộ 
 ## Chạy trên máy tính
 
 1. Cài Node.js 20+ và Vercel CLI: `npm install -g vercel`.
-2. Giải nén thư mục dự án, mở terminal tại thư mục chứa `index.html`.
+2. Clone repository và mở terminal tại thư mục chứa `index.html`.
 3. Sao chép `.env.example` thành `.env.local`, điền `OPENAI_API_KEY` và `TAROT_ACCESS_PASSWORD` (mật khẩu dài, khó đoán). Không gửi file này cho ai.
 4. Chạy `vercel dev` (lần đầu sẽ yêu cầu đăng nhập Vercel và liên kết project).
 5. Mở URL localhost mà terminal hiển thị. Nhập mật khẩu đã cấu hình để dùng AI Interpret.
 
 ## Triển khai Vercel
 
-1. Đưa mã nguồn lên repository GitHub **private** (không đưa `.env.local` lên Git).
+1. Giữ `.env.local` trên máy. Vercel dùng các biến môi trường được cấu hình trong phần cài đặt dự án.
 2. Trên Vercel: Add New > Project > Import repository; chọn Other nếu cần, root là thư mục chứa `index.html`, không cần build command.
 3. Trong Project Settings > Environment Variables thêm `OPENAI_API_KEY`, `TAROT_ACCESS_PASSWORD`, và tùy chọn `OPENAI_MODEL` (mặc định `gpt-4.1-mini`).
 4. Deploy/redeploy để biến môi trường có hiệu lực.
