@@ -1,5 +1,9 @@
 # Art of Life Tarot 5.6 — 78 ảnh + AI Vision
 
+## Ảnh mặc định
+
+Ứng dụng đi kèm 78 tranh Rider–Waite–Smith (1909) của Pamela Colman Smith. Bản scan thuộc phạm vi công cộng, lấy từ [Taro’s Tarot](https://tarostarot.com/tarot-card-data#public-domain-card-images). Có thể nạp ảnh riêng bằng nút **Ảnh lá bài tùy chỉnh**.
+
 ## Đặt ảnh vào đâu?
 Đặt ảnh vào thư mục `card-images/` cùng cấp `index.html`, đặt tên **00.webp** đến **77.webp** theo `DANH_SACH_78_LA.csv`. `manifest.json` đã khai báo sẵn đủ 78 đường dẫn. Không cần sửa manifest nếu dùng đúng tên `.webp`.
 
