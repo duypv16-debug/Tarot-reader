@@ -4,6 +4,12 @@
 
 Ứng dụng đi kèm 78 tranh Rider–Waite–Smith (1909) của Pamela Colman Smith. Bản scan thuộc phạm vi công cộng, lấy từ [Taro’s Tarot](https://tarostarot.com/tarot-card-data#public-domain-card-images). Có thể nạp ảnh riêng bằng nút **Ảnh lá bài tùy chỉnh**.
 
+## Chọn bộ ảnh
+
+Dùng **Bộ ảnh lá bài** để chọn Rider–Waite–Smith hoặc Light Seer. Đổi bộ giữ các lá đã rút và phần diễn giải. Khi bật AI Vision, lượt diễn giải mới dùng ảnh của bộ đang chọn.
+
+Rider–Waite–Smith dùng `card-images/manifest.json`. Light Seer dùng `card-images/light-seer/manifest.json` và ảnh cùng thư mục. Mỗi manifest ánh xạ chỉ số thẻ từ 0 đến 77 đến tên file ảnh theo `card-images/DANH_SACH_78_LA.csv`. Nếu bộ ảnh chưa tải được, có thể chọn bộ đó và nạp ảnh từ máy để dùng tạm trong phiên.
+
 ## Đặt ảnh vào đâu?
 Đặt ảnh vào thư mục `card-images/` cùng cấp `index.html`, đặt tên **00.webp** đến **77.webp** theo `DANH_SACH_78_LA.csv`. `manifest.json` đã khai báo sẵn đủ 78 đường dẫn. Không cần sửa manifest nếu dùng đúng tên `.webp`.
 
