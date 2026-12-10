@@ -240,6 +240,7 @@ async function readInterpretationStream(response, onText) {
   const decoder = new TextDecoder();
   let buffer = '';
   let receivedText = false;
+  let stopReason = 'cut';
   try {
     while (true) {
       const {value, done} = await reader.read();
@@ -264,13 +265,18 @@ async function readInterpretationStream(response, onText) {
               }
             }
           }
-          return event.type === 'response.completed';
+          if (event.type === 'response.completed') return true;
+          stopReason = event.response?.incomplete_details?.reason || 'incomplete';
+          return false;
         }
-        if (event.type === 'response.failed' || event.type === 'error') return false;
+        if (event.type === 'response.failed' || event.type === 'error') { stopReason = 'failed'; return false; }
       }
       if (done) return false;
     }
+  } catch (error) {
+    return false; // connection dropped mid-answer; keep what already arrived
   } finally {
+    readInterpretationStream.lastStop = stopReason;
     reader.cancel().catch(() => {});
     reader.releaseLock();
   }
@@ -336,37 +342,66 @@ $('interpret').addEventListener('click', async () => {
     const cards = drawn.map((d,i)=>({index:d.card.index,position:labels[i],name:d.card.en,vietnameseName:d.card.vi,orientation:d.reversed?'reversed':'upright',suit:d.card.suit===undefined?'Major Arcana':suits[d.card.suit].en}));
     const images = await visionPayload(drawn);
     if (revision !== interpretationRevision) return;
-    const response = await fetch('/api/interpret', {
-      method:'POST',
-      headers:{'Content-Type':'application/json','Accept':'text/event-stream','X-Tarot-Password':password},
-      body:JSON.stringify({style:$('interpretStyle').value,topic:$('readingTopic').selectedOptions[0].textContent,question:$('readingQuestion').value,context:$('readingContext').value,cards,images})
-    });
-    if (!response.ok || !response.headers.get('content-type')?.includes('text/event-stream')) {
-      const data = await response.json().catch(() => ({}));
-      if (!response.ok) throw new Error(data.error || 'Lỗi HTTP ' + response.status + ' khi diễn giải.');
-      interpretation = data.interpretation || '';
-    } else {
-      const complete = await readInterpretationStream(response, delta => {
-        if (revision !== interpretationRevision || typeof delta !== 'string') return;
-        if (!interpretation) {
-          paper.replaceChildren(safeNode('h3', 'AI đang diễn giải'), preview);
-          paper.hidden = false;
-          hint.textContent = 'Đang nhận diễn giải từ OpenAI…';
+    const request = {style:$('interpretStyle').value,topic:$('readingTopic').selectedOptions[0].textContent,question:$('readingQuestion').value,context:$('readingContext').value,cards,images};
+    // An interrupted answer is continued from where it stopped (up to 3 times) instead of being thrown away.
+    let complete = false, stopNote = '';
+    for (let attempt = 0; attempt < 4 && !complete; attempt++) {
+      const before = interpretation.length;
+      if (attempt) hint.textContent = 'Diễn giải bị ngắt giữa chừng — đang yêu cầu AI viết tiếp (lần ' + attempt + ')…';
+      let response;
+      try {
+        response = await fetch('/api/interpret', {
+          method:'POST',
+          headers:{'Content-Type':'application/json','Accept':'text/event-stream','X-Tarot-Password':password},
+          body:JSON.stringify(attempt ? {...request, images:[], partial:interpretation.slice(-16000)} : request)
+        });
+      } catch (error) {
+        if (!interpretation.trim()) throw new Error('Không kết nối được máy chủ.');
+        stopNote = 'mất kết nối mạng'; break;
+      }
+      if (revision !== interpretationRevision) return;
+      if (!response.ok || !response.headers.get('content-type')?.includes('text/event-stream')) {
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok) {
+          if (!interpretation.trim()) throw new Error(data.error || 'Lỗi HTTP ' + response.status + ' khi diễn giải.');
+          stopNote = data.error || 'lỗi HTTP ' + response.status; break;
         }
-        interpretation += delta;
-        preview.textContent = interpretation;
-      });
-      if (!complete) throw new Error('Kết nối AI đã dừng trước khi hoàn tất.');
+        interpretation += data.interpretation || '';
+        complete = true;
+      } else {
+        complete = await readInterpretationStream(response, delta => {
+          if (revision !== interpretationRevision || typeof delta !== 'string') return;
+          if (!paper.contains(preview)) {
+            paper.replaceChildren(safeNode('h3', 'AI đang diễn giải'), preview);
+            paper.hidden = false;
+          }
+          hint.textContent = 'Đang nhận diễn giải từ OpenAI…';
+          interpretation += delta;
+          preview.textContent = interpretation;
+        });
+        if (revision !== interpretationRevision) return;
+        if (!complete) {
+          const stop = readInterpretationStream.lastStop;
+          stopNote = stop === 'max_output_tokens' ? 'chạm giới hạn độ dài một lượt trả lời' : stop === 'failed' ? 'OpenAI báo lỗi giữa chừng' : 'kết nối bị ngắt';
+          if (interpretation.length === before) break; // no progress: stop retrying
+        }
+      }
     }
     if (revision !== interpretationRevision) return;
-    if (!interpretation.trim()) throw new Error('OpenAI chưa trả nội dung diễn giải.');
-    displayAIInterpretation(interpretation, true);
+    if (!interpretation.trim()) throw new Error(stopNote ? 'AI dừng trước khi viết được nội dung (' + stopNote + ').' : 'OpenAI chưa trả nội dung diễn giải.');
+    displayAIInterpretation(interpretation, complete);
     paper.hidden = false;
     $('copyInterpret').disabled = false;
     $('printInterpret').disabled = false;
     latestInterpretation = interpretation;
     $('followupPanel').hidden = false;
-    hint.textContent = 'Đã hoàn tất diễn giải AI.';
+    if (complete) {
+      hint.textContent = 'Đã hoàn tất diễn giải AI.';
+    } else {
+      // Keep the AI text that did arrive; never replace it with the offline version.
+      paper.append(safeNode('p', 'Bản diễn giải AI chưa hoàn tất (' + stopNote + '). Nhấn “AI Interpret trải bài” để thử lại, hoặc hỏi tiếp dựa trên phần đã có.', 'note'));
+      hint.textContent = 'AI dừng trước khi viết xong (' + stopNote + '). Phần đã nhận được giữ nguyên bên dưới.';
+    }
     paper.scrollIntoView({behavior:'smooth'});
   } catch (error) {
     if (revision !== interpretationRevision) return;
