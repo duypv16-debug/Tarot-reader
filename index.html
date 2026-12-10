@@ -240,6 +240,7 @@ async function readInterpretationStream(response, onText) {
   const decoder = new TextDecoder();
   let buffer = '';
   let receivedText = false;
+  let stopReason = 'cut';
   try {
     while (true) {
       const {value, done} = await reader.read();
@@ -264,13 +265,18 @@ async function readInterpretationStream(response, onText) {
               }
             }
           }
-          return event.type === 'response.completed';
+          if (event.type === 'response.completed') return true;
+          stopReason = event.response?.incomplete_details?.reason || 'incomplete';
+          return false;
         }
-        if (event.type === 'response.failed' || event.type === 'error') return false;
+        if (event.type === 'response.failed' || event.type === 'error') { stopReason = 'failed'; return false; }
       }
       if (done) return false;
     }
+  } catch (error) {
+    return false; // connection dropped mid-answer; keep what already arrived
   } finally {
+    readInterpretationStream.lastStop = stopReason;
     reader.cancel().catch(() => {});
     reader.releaseLock();
   }
@@ -336,37 +342,66 @@ $('interpret').addEventListener('click', async () => {
     const cards = drawn.map((d,i)=>({index:d.card.index,position:labels[i],name:d.card.en,vietnameseName:d.card.vi,orientation:d.reversed?'reversed':'upright',suit:d.card.suit===undefined?'Major Arcana':suits[d.card.suit].en}));
     const images = await visionPayload(drawn);
     if (revision !== interpretationRevision) return;
-    const response = await fetch('/api/interpret', {
-      method:'POST',
-      headers:{'Content-Type':'application/json','Accept':'text/event-stream','X-Tarot-Password':password},
-      body:JSON.stringify({style:$('interpretStyle').value,topic:$('readingTopic').selectedOptions[0].textContent,question:$('readingQuestion').value,context:$('readingContext').value,cards,images})
-    });
-    if (!response.ok || !response.headers.get('content-type')?.includes('text/event-stream')) {
-      const data = await response.json().catch(() => ({}));
-      if (!response.ok) throw new Error(data.error || 'Lỗi HTTP ' + response.status + ' khi diễn giải.');
-      interpretation = data.interpretation || '';
-    } else {
-      const complete = await readInterpretationStream(response, delta => {
-        if (revision !== interpretationRevision || typeof delta !== 'string') return;
-        if (!interpretation) {
-          paper.replaceChildren(safeNode('h3', 'AI đang diễn giải'), preview);
-          paper.hidden = false;
-          hint.textContent = 'Đang nhận diễn giải từ OpenAI…';
+    const request = {style:$('interpretStyle').value,topic:$('readingTopic').selectedOptions[0].textContent,question:$('readingQuestion').value,context:$('readingContext').value,cards,images};
+    // An interrupted answer is continued from where it stopped (up to 3 times) instead of being thrown away.
+    let complete = false, stopNote = '';
+    for (let attempt = 0; attempt < 4 && !complete; attempt++) {
+      const before = interpretation.length;
+      if (attempt) hint.textContent = 'Diễn giải bị ngắt giữa chừng — đang yêu cầu AI viết tiếp (lần ' + attempt + ')…';
+      let response;
+      try {
+        response = await fetch('/api/interpret', {
+          method:'POST',
+          headers:{'Content-Type':'application/json','Accept':'text/event-stream','X-Tarot-Password':password},
+          body:JSON.stringify(attempt ? {...request, images:[], partial:interpretation.slice(-16000)} : request)
+        });
+      } catch (error) {
+        if (!interpretation.trim()) throw new Error('Không kết nối được máy chủ.');
+        stopNote = 'mất kết nối mạng'; break;
+      }
+      if (revision !== interpretationRevision) return;
+      if (!response.ok || !response.headers.get('content-type')?.includes('text/event-stream')) {
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok) {
+          if (!interpretation.trim()) throw new Error(data.error || 'Lỗi HTTP ' + response.status + ' khi diễn giải.');
+          stopNote = data.error || 'lỗi HTTP ' + response.status; break;
         }
-        interpretation += delta;
-        preview.textContent = interpretation;
-      });
-      if (!complete) throw new Error('Kết nối AI đã dừng trước khi hoàn tất.');
+        interpretation += data.interpretation || '';
+        complete = true;
+      } else {
+        complete = await readInterpretationStream(response, delta => {
+          if (revision !== interpretationRevision || typeof delta !== 'string') return;
+          if (!paper.contains(preview)) {
+            paper.replaceChildren(safeNode('h3', 'AI đang diễn giải'), preview);
+            paper.hidden = false;
+          }
+          hint.textContent = 'Đang nhận diễn giải từ OpenAI…';
+          interpretation += delta;
+          preview.textContent = interpretation;
+        });
+        if (revision !== interpretationRevision) return;
+        if (!complete) {
+          const stop = readInterpretationStream.lastStop;
+          stopNote = stop === 'max_output_tokens' ? 'chạm giới hạn độ dài một lượt trả lời' : stop === 'failed' ? 'OpenAI báo lỗi giữa chừng' : 'kết nối bị ngắt';
+          if (interpretation.length === before) break; // no progress: stop retrying
+        }
+      }
     }
     if (revision !== interpretationRevision) return;
-    if (!interpretation.trim()) throw new Error('OpenAI chưa trả nội dung diễn giải.');
-    displayAIInterpretation(interpretation, true);
+    if (!interpretation.trim()) throw new Error(stopNote ? 'AI dừng trước khi viết được nội dung (' + stopNote + ').' : 'OpenAI chưa trả nội dung diễn giải.');
+    displayAIInterpretation(interpretation, complete);
     paper.hidden = false;
     $('copyInterpret').disabled = false;
     $('printInterpret').disabled = false;
     latestInterpretation = interpretation;
     $('followupPanel').hidden = false;
-    hint.textContent = 'Đã hoàn tất diễn giải AI.';
+    if (complete) {
+      hint.textContent = 'Đã hoàn tất diễn giải AI.';
+    } else {
+      // Keep the AI text that did arrive; never replace it with the offline version.
+      paper.append(safeNode('p', 'Bản diễn giải AI chưa hoàn tất (' + stopNote + '). Nhấn “AI Interpret trải bài” để thử lại, hoặc hỏi tiếp dựa trên phần đã có.', 'note'));
+      hint.textContent = 'AI dừng trước khi viết xong (' + stopNote + '). Phần đã nhận được giữ nguyên bên dưới.';
+    }
     paper.scrollIntoView({behavior:'smooth'});
   } catch (error) {
     if (revision !== interpretationRevision) return;
@@ -386,6 +421,7 @@ $('interpret').addEventListener('click', async () => {
 });
 
 // v5.2: a separate clarifying card, without modifying the original spread.
+let pendingFollowup=null; // card kept for a retry when the AI call fails
 $('drawFollowup').addEventListener('click',async()=>{
  const question=$('followupQuestion').value.trim();
  if(!latestInterpretation){$('followupHint').textContent='Hãy Interpret trải bài chính trước.';return}
@@ -394,7 +430,9 @@ $('drawFollowup').addEventListener('click',async()=>{
  const used=new Set([...drawn.map(d=>d.card.index),...followupHistory.map(x=>x.cardIndex)]);
  const available=cards.filter(c=>!used.has(c.index));
  if(!available.length){$('followupHint').textContent='Không còn lá chưa rút.';return}
- const selected=available[rand(available.length)];const reversed=chooseReversed();
+ const retry=pendingFollowup&&pendingFollowup.question===question&&pendingFollowup.revision===interpretationRevision&&!used.has(pendingFollowup.selected.index)?pendingFollowup:null;
+ const selected=retry?retry.selected:available[rand(available.length)];const reversed=retry?retry.reversed:chooseReversed();
+ pendingFollowup=null;
  const followupCard={cardIndex:selected.index,name:selected.en,vietnameseName:selected.vi,orientation:reversed?'reversed':'upright',suit:selected.suit===undefined?'Major Arcana':suits[selected.suit].en};
  const cardBox=$('followupCard');cardBox.replaceChildren(safeNode('strong',selected.vi+' — '+selected.en),safeNode('p',reversed?'Lá ngược':'Lá xuôi'));const followArt=document.createElement('div');followArt.className='art';followArt.style.cssText='width:130px;height:190px;margin:10px auto;';followArt.dataset.cardIndex=selected.index;drawFollowupImage(followArt,selected);cardBox.prepend(followArt);cardBox.hidden=false;
  const answer=$('followupAnswer');answer.hidden=true;answer.textContent='';
@@ -410,13 +448,30 @@ $('drawFollowup').addEventListener('click',async()=>{
  try{
   const mainCards=drawn.map((d,i)=>({index:d.card.index,position:labels[i],name:d.card.en,vietnameseName:d.card.vi,orientation:d.reversed?'reversed':'upright',suit:d.card.suit===undefined?'Major Arcana':suits[d.card.suit].en}));
   const images=await visionPayload([{card:selected}]);
-  const response=await fetch('/api/followup',{method:'POST',headers:{'Content-Type':'application/json','X-Tarot-Password':$('accessPassword').value},body:JSON.stringify({style:$('interpretStyle').value,topic:$('readingTopic').selectedOptions[0].textContent,originalQuestion:$('readingQuestion').value,originalInterpretation:latestInterpretation.slice(0,8000),cards:mainCards,history:followupHistory.map(x=>({question:x.question,card:x.card,answer:x.answer.slice(0,1800)})),question,card:followupCard,images})});
-  const data=await response.json().catch(()=>({}));if(!response.ok)throw new Error(data.error||'Không thể kết nối AI.');
-  followupHistory.push({question,cardIndex:selected.index,card:followupCard,answer:data.answer});
-  answer.replaceChildren(safeNode('h4','Câu hỏi: '+question),safeNode('p',data.answer));answer.hidden=false;
+  const revision=interpretationRevision;
+  const response=await fetch('/api/followup',{method:'POST',headers:{'Content-Type':'application/json','Accept':'text/event-stream','X-Tarot-Password':$('accessPassword').value},body:JSON.stringify({style:$('interpretStyle').value,topic:$('readingTopic').selectedOptions[0].textContent,originalQuestion:$('readingQuestion').value,originalInterpretation:latestInterpretation.slice(0,8000),cards:mainCards,history:followupHistory.map(x=>({question:x.question,card:x.card,answer:x.answer.slice(0,1800)})),question,card:followupCard,images})});
+  let text='';
+  if(!response.ok||!response.headers.get('content-type')?.includes('text/event-stream')){
+   const data=await response.json().catch(()=>({}));if(!response.ok)throw new Error(data.error||'Không thể kết nối AI.');
+   text=data.answer||'';
+  }else{
+   const body=safeNode('p','');
+   const complete=await readInterpretationStream(response,delta=>{
+    if(revision!==interpretationRevision||typeof delta!=='string')return;
+    if(!text){answer.replaceChildren(safeNode('h4','Câu hỏi: '+question),body);answer.hidden=false;$('followupHint').textContent='AI đang viết câu trả lời…'}
+    text+=delta;body.textContent=text;
+   });
+   if(revision!==interpretationRevision)return;
+   if(!complete&&!text.trim())throw new Error('Kết nối với AI bị gián đoạn.');
+   if(!complete)text+='\n\n(Câu trả lời bị ngắt giữa chừng.)';
+  }
+  if(revision!==interpretationRevision)return;
+  text=text.trim();if(!text)throw new Error('AI chưa trả về nội dung.');
+  followupHistory.push({question,cardIndex:selected.index,card:followupCard,answer:text});
+  answer.replaceChildren(safeNode('h4','Câu hỏi: '+question),safeNode('p',text));answer.hidden=false;
   $('followupHint').textContent='Đã trả lời. Bạn có thể đặt câu hỏi tiếp và rút thêm một lá.';
   $('followupQuestion').value='';
- }catch(e){$('followupHint').textContent='Lỗi: '+e.message+' Bạn có thể thử lại; lá vừa rút chưa được lưu.'}
+ }catch(e){answer.hidden=true;pendingFollowup={question,selected,reversed,revision:interpretationRevision};$('followupHint').textContent='Lỗi: '+e.message+' Nhấn lại nút để thử lại với chính lá này.'}
  finally{button.disabled=false;button.textContent='✦ Rút 1 lá để hỏi tiếp'}
 });
 </script></body></html>

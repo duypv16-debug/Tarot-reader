@@ -2,10 +2,10 @@
   "fluid": true,
   "functions": {
     "api/interpret.js": {
-      "maxDuration": 130
+      "maxDuration": 300
     },
     "api/followup.js": {
-      "maxDuration": 60
+      "maxDuration": 130
     }
   },
   "headers": [

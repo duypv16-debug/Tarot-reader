@@ -1,6 +1,9 @@
 import { selectCardKnowledge, KNOWLEDGE_GUIDE } from './card-knowledge.js';
 import { timingSafeEqual } from 'node:crypto';
-const OPENAI_TIMEOUT_SECONDS = 120;
+const FIRST_BYTE_TIMEOUT_SECONDS = 120; // wait for OpenAI to start answering
+const IDLE_TIMEOUT_SECONDS = 150;       // longest silence allowed while it is writing
+const TOTAL_TIMEOUT_SECONDS = 280;      // stays under the function's maxDuration
+const CONTINUE_NOTE = 'Câu trả lời phía trên của bạn bị ngắt giữa chừng do giới hạn kết nối. Hãy VIẾT TIẾP NGAY từ đúng ký tự cuối cùng: không chào lại, không tóm tắt, không lặp lại câu hay tiêu đề đã viết, giữ nguyên định dạng và các tiêu đề Markdown bắt buộc, rồi hoàn tất mọi phần còn thiếu cho tới hết phần "Kết luận và điều cần kiểm chứng".';
 const json=(data,status=200)=>new Response(JSON.stringify(data),{status,headers:{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store'}});
 function secureEqual(a,b){const x=Buffer.from(a||''),y=Buffer.from(b||'');return x.length===y.length&&timingSafeEqual(x,y)}
 export async function POST(req){
@@ -8,7 +11,8 @@ export async function POST(req){
  if(!secureEqual(req.headers.get('x-tarot-password'),process.env.TAROT_ACCESS_PASSWORD))return json({error:'Mật khẩu không đúng.'},401);
  if(Number(req.headers.get('content-length')||0)>2400000)return json({error:'Dữ liệu quá lớn.'},413);
  let body;try{body=await req.json()}catch{return json({error:'JSON không hợp lệ.'},400)}
- const {topic,question,context,cards,images=[],style="lightseer"}=body||{};
+ const {topic,question,context,cards,images=[],style="lightseer",partial=''}=body||{};
+ if(typeof partial!=='string'||partial.length>16000)return json({error:'Phần diễn giải dở không hợp lệ.'},400);
  if(!["lightseer","shadowscapes"].includes(style))return json({error:"Phong cách diễn giải không hợp lệ."},400);
  if(typeof topic!=='string'||topic.length>100||typeof question!=='string'||question.length>500||typeof context!=='string'||context.length>1200||!Array.isArray(cards)||cards.length<1||cards.length>13)return json({error:'Thông tin trải bài không hợp lệ.'},400);
  if(cards.some(c=>!c||typeof c.position!=='string'||c.position.length>120||typeof c.name!=='string'||c.name.length>100||!['upright','reversed'].includes(c.orientation)||typeof c.suit!=='string'||c.suit.length>40))return json({error:'Dữ liệu lá bài không hợp lệ.'},400);
@@ -50,13 +54,27 @@ Không trích hoặc sao chép sách hướng dẫn có bản quyền. Dữ li�
  const visionContent=[{type:'input_text',text:JSON.stringify({style,topic,question,context,cards,cardKnowledge:selectCardKnowledge(cards)})}];
  for(const image of images){const c=cards.find(c=>c.index===image.index);visionContent.push({type:'input_text',text:`Hình minh họa lá ${c.name}, vị trí ${c.position}, chiều ${c.orientation}:`},{type:'input_image',image_url:image.dataUrl,detail:'low'});}
  const stream = req.headers.get('accept')?.includes('text/event-stream') ?? false;
- const signal = AbortSignal.timeout(OPENAI_TIMEOUT_SECONDS * 1000);
+ // One timer covers the wait for the first byte, then is re-armed on every chunk, so a long
+ // answer is only cut when OpenAI actually goes silent, not at a fixed total duration.
+ const idle = new AbortController();
+ let idleTimer;
+ const arm = seconds => { clearTimeout(idleTimer); idleTimer = setTimeout(() => idle.abort(), seconds * 1000); idleTimer.unref?.(); };
+ const signal = AbortSignal.any([idle.signal, AbortSignal.timeout(TOTAL_TIMEOUT_SECONDS * 1000)]);
+ const input=[{role:'user',content:visionContent}];
+ if(partial.trim())input.push({role:'assistant',content:partial},{role:'user',content:CONTINUE_NOTE});
+ arm(FIRST_BYTE_TIMEOUT_SECONDS);
  try{
- const upstream=await fetch('https://api.openai.com/v1/responses',{method:'POST',headers:{'Authorization':`Bearer ${process.env.OPENAI_API_KEY}`,'Content-Type':'application/json'},signal,body:JSON.stringify({model:process.env.OPENAI_MODEL||'gpt-4.1-mini',instructions:instructions+'\n'+visionInstruction,input:[{role:'user',content:visionContent}],max_output_tokens:5200,store:false,stream})});
+ const upstream=await fetch('https://api.openai.com/v1/responses',{method:'POST',headers:{'Authorization':`Bearer ${process.env.OPENAI_API_KEY}`,'Content-Type':'application/json'},signal,body:JSON.stringify({model:process.env.OPENAI_MODEL||'gpt-4.1-mini',instructions:instructions+'\n'+visionInstruction,input,max_output_tokens:9000,store:false,stream})});
  if (stream && upstream.ok && upstream.body && upstream.headers.get('content-type')?.includes('text/event-stream')) {
-  return new Response(upstream.body, {headers:{
+  arm(IDLE_TIMEOUT_SECONDS);
+  const guarded = upstream.body.pipeThrough(new TransformStream({
+   transform(chunk, controller) { arm(IDLE_TIMEOUT_SECONDS); controller.enqueue(chunk); },
+   flush() { clearTimeout(idleTimer); },
+  }));
+  return new Response(guarded, {headers:{
    'Content-Type':'text/event-stream; charset=utf-8',
    'Cache-Control':'no-store, no-transform',
+   'X-Accel-Buffering':'no',
   }});
  }
  const result = await upstream.json().catch(error => {
@@ -76,12 +94,14 @@ Không trích hoặc sao chép sách hướng dẫn có bản quyền. Dữ li�
   }
   return json({error:'OpenAI trả lỗi HTTP '+upstream.status+'.'},502);
  }
+ clearTimeout(idleTimer);
  const interpretation=(result.output||[]).flatMap(x=>x.content||[]).filter(x=>x.type==='output_text').map(x=>x.text).join('\n').trim();
  if(!interpretation)return json({error:'AI không trả về nội dung. Hãy thử lại.'},502);
  return json({interpretation});
  } catch {
+  clearTimeout(idleTimer);
   if (signal.aborted) {
-   return json({error:`OpenAI chưa trả lời sau ${OPENAI_TIMEOUT_SECONDS} giây.`},504);
+   return json({error:`OpenAI chưa trả lời sau ${FIRST_BYTE_TIMEOUT_SECONDS} giây.`},504);
   }
   return json({error:'Không nhận được phản hồi hợp lệ từ OpenAI.'},502);
  }
